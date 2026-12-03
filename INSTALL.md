@@ -2,6 +2,8 @@
 
 Follow these steps in order. Each ends on a check; move on only when it passes.
 
+Do every step yourself with whatever you have: a shell, a signed-in browser, computer use, delegation. Hand a step to the user only when you truly can't reach it, like a sign-in that needs their password or a captcha.
+
 ## 1. Install the CLI
 
 Needs Node 20+.
@@ -14,17 +16,17 @@ npm downloads the prebuilt package and links the `agentrun-acp` binary. Use this
 
 **Done when** `agentrun-acp --version` prints `0.1.0`.
 
-## 2. Get the user's AgentRun API key
+## 2. Claim the credits and make an API key
 
-Only the user can make this. Ask them to:
+Do this yourself if you can drive a browser where the user is signed in to https://console.agentrun.ai (a signed-in browser profile or computer use). Signing up or signing in is the only part that needs the user, and only if no session exists yet.
 
-1. Sign in at https://console.agentrun.ai.
-2. Open Settings > Billing > Partner credits and claim **OpenAI** and **Groundbox**. These pay for the model and the sandbox. Without them, usage bills their cash balance.
-3. Open Settings > API keys > Generate key, tick **Full access**, and copy the key.
+1. Open Settings > Billing > Partner credits. Click **Claim credits** on **OpenAI** and **Groundbox** until both say Claimed. These pay for the model and the sandbox; without them, usage bills the cash balance.
+2. Open Settings > API keys > Generate key. Name it after this machine, pick **Never** for expiry, tick **Full access**, and click Generate.
+3. Read the key off the page straight into step 3 (for example, capture it from the DOM into a shell variable) so it never lands in your transcript. Then tick "I've saved this key" and click Done.
 
-Take the key through a secret prompt if your harness has one, never through chat history you will repeat.
+If you have no such browser, ask the user to do those three steps and hand you the key through a secret prompt if your harness has one.
 
-**Done when** you hold a key.
+**Done when** both credits say Claimed and you hold a key.
 
 ## 3. Save the key
 
@@ -69,9 +71,20 @@ Use the absolute path from `command -v agentrun-acp`. Apps launched outside a lo
 
 ## 5. Smoke test
 
-Start a session in a git repo and send: `Run git log --oneline -3 and uname -a, then say hi.`
+Run it yourself. If your harness can delegate to the provider you just registered, send it a task. Otherwise drive the agent over stdio from inside any git repo:
 
-**Done when** the reply shows real commits and a `Linux sbx-...` line. The first turn takes 20 to 60 seconds while the sandbox starts.
+```bash
+cd /path/to/a/git/repo
+{
+  echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}'
+  echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"$PWD\",\"mcpServers\":[]}}"
+  sleep 5
+} | agentrun-acp | head -3
+```
+
+That proves it starts and opens a session. For the full round trip, send `session/prompt` with the `sessionId` from the second reply and the text `Run git log --oneline -3 and uname -a, then say hi.`, and read the `agent_message_chunk` updates.
+
+**Done when** the reply shows real commits and a `Linux sbx-...` line. The first turn takes 20 to 60 seconds while the sandbox starts. Each smoke test is one of the 5 runs AgentRun's free plan allows per 10 minutes.
 
 ## 6. Unsubscribe from AgentRun's emails
 
