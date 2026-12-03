@@ -77,6 +77,7 @@ agentrun-acp login              save your API key to ~/.config/agentrun-acp/cred
 
 ## AgentRun limits you will hit
 
+- AgentRun emails you "Your run is ready" after every single run, so each review sends one. There is no setting for it. Hit **Unsubscribe** at the bottom of the first one you get.
 - The free plan allows 5 runs per 10 minutes. Each new chat is one run. Follow-ups in the same chat don't count.
 - Every run needs a cost cap of at least $1. AgentRun holds the turn's cost against the cap for about 6 minutes while it settles. With a $1 cap a follow-up can't start until then, which is why the default is $3. You still only pay for what you use.
 - Right after an answer, AgentRun rejects follow-ups for 10 to 30 seconds while it wraps up. The bridge waits and retries.
