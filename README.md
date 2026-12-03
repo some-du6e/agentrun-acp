@@ -29,7 +29,7 @@ Easiest: tell your coding agent
 By hand, with Node 20+:
 
 ```bash
-npm install -g github:some-du6e/agentrun-acp
+npm install -g https://github.com/some-du6e/agentrun-acp/archive/refs/heads/main.tar.gz
 agentrun-acp login   # paste an API key from console.agentrun.ai > Settings > API keys
 agentrun-acp doctor  # checks the key works
 ```

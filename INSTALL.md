@@ -7,10 +7,10 @@ Follow these steps in order. Each ends on a check; move on only when it passes.
 Needs Node 20+ and git.
 
 ```bash
-npm install -g github:some-du6e/agentrun-acp
+npm install -g https://github.com/some-du6e/agentrun-acp/archive/refs/heads/main.tar.gz
 ```
 
-npm clones, builds (`prepare` runs `tsc`) and links the `agentrun-acp` binary.
+npm downloads the prebuilt package and links the `agentrun-acp` binary. Use this tarball URL, not `github:some-du6e/agentrun-acp`: npm 11 leaves a git install as a dangling link with no binary.
 
 **Done when** `agentrun-acp --version` prints `0.1.0`.
 
