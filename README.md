@@ -20,15 +20,18 @@ The obvious design is to register a local MCP server with AgentRun. It doesn't w
 
 ## Install
 
-Needs Node 20+.
+Easiest: tell your coding agent
+
+> Install https://github.com/some-du6e/agentrun-acp by following its INSTALL.md
+
+[INSTALL.md](INSTALL.md) walks an agent through install, login, adding it to T3 Code or Zed, and a smoke test, with a check at each step.
+
+By hand, with Node 20+:
 
 ```bash
-git clone https://github.com/some-du6e/agentrun-acp
-cd agentrun-acp
-npm install
-npm run build
-npm install -g .
+npm install -g github:some-du6e/agentrun-acp
 agentrun-acp login   # paste an API key from console.agentrun.ai > Settings > API keys
+agentrun-acp doctor  # checks the key works
 ```
 
 Claim the partner credits first, under Settings > Billing > Partner credits in the AgentRun console. You want OpenAI and Groundbox.

@@ -12,6 +12,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "prepare": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "tsc && node --test dist/acp-agent.test.js"
   },
@@ -25,5 +26,9 @@
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/some-du6e/agentrun-acp.git"
+  }
 }

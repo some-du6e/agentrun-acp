@@ -249,7 +249,8 @@ export function parseCliArgs(argv: string[]): { config: CliConfig; help: boolean
 export const HELP_TEXT = `agentrun-acp: ACP agent for AgentRun Cloud (sandbox with bash, or read-only fetch over a tunnel)
 
 Usage:
-  agentrun-acp login         Save your AgentRun API key (once)
+  agentrun-acp login [--key <key>]  Save your AgentRun API key (also reads AGENTRUN_API_KEY or stdin)
+  agentrun-acp doctor        Check the saved key works
   agentrun-acp [options]     Run the ACP agent over stdio
 
 Options:

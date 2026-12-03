@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { Readable, Writable } from "node:stream";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
 import { AgentRunAcpBridge } from "./acp-agent.js";
@@ -6,29 +10,75 @@ import { HELP_TEXT, parseCliArgs } from "./config.js";
 
 const VERSION = "0.1.0";
 
-async function login(): Promise<void> {
-  const { createInterface } = await import("node:readline/promises");
-  const { mkdirSync, writeFileSync } = await import("node:fs");
-  const { homedir } = await import("node:os");
-  const { join } = await import("node:path");
-  const fromEnv = process.env.AGENTRUN_API_KEY?.trim();
-  let key = fromEnv;
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * agentrun-acp login [--key <key>]
+ * Key source, first match wins: --key, AGENTRUN_API_KEY, piped stdin, interactive prompt.
+ */
+async function login(args: string[]): Promise<void> {
+  const i = args.indexOf("--key");
+  let key = i >= 0 ? args[i + 1]?.trim() : undefined;
+  key ||= process.env.AGENTRUN_API_KEY?.trim();
+  if (!key && !process.stdin.isTTY) key = (await readStdin()).trim();
   if (!key) {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
-    key = (await rl.question("AgentRun API key (from agentrun.ai → Settings → API keys): ")).trim();
+    key = (await rl.question("AgentRun API key (console.agentrun.ai > Settings > API keys): ")).trim();
     rl.close();
   }
-  if (!key) throw new Error("No key entered.");
+  if (!key) throw new Error("No key given. Use --key <key>, AGENTRUN_API_KEY, or pipe it on stdin.");
   const dir = join(homedir(), ".config", "agentrun-acp");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, "credentials.json");
   writeFileSync(file, JSON.stringify({ api_key: key }, null, 2) + "\n", { mode: 0o600 });
   process.stderr.write(`Saved to ${file}\n`);
+  await doctor();
+}
+
+/** Checks the saved key against AgentRun. Exit code 1 on failure. */
+async function doctor(): Promise<void> {
+  const { config } = parseCliArgs([]);
+  const out = (line: string) => process.stdout.write(line + "\n");
+  if (!config.apiKey) {
+    out("FAIL no API key. Run: agentrun-acp login --key <key>");
+    process.exitCode = 1;
+    return;
+  }
+  let status = 0;
+  let body = "";
+  try {
+    const res = await fetch(`${config.baseUrl}/usage`, {
+      headers: { authorization: `Bearer ${config.apiKey}`, accept: "application/json" },
+    });
+    status = res.status;
+    body = await res.text();
+  } catch (err) {
+    body = String(err);
+  }
+  if (status !== 200) {
+    out(`FAIL AgentRun rejected the key (HTTP ${status}). Make a new one at console.agentrun.ai > Settings > API keys.`);
+    process.exitCode = 1;
+    return;
+  }
+  const usage = JSON.parse(body) as { account?: { balance_usd?: number } };
+  out("OK   API key works");
+  out(`OK   cash balance $${(usage.account?.balance_usd ?? 0).toFixed(2)} (holds per-run caps; models bill to partner credits)`);
+  out(`INFO mode=${config.mode} sandbox=${config.sandboxProvider} harness=${config.harness}`);
+  out("INFO an API key can't read partner credits. Check OpenAI and Groundbox say Claimed at");
+  out("     https://console.agentrun.ai/settings?section=billing#partner-credits");
 }
 
 async function main(): Promise<void> {
   if (process.argv[2] === "login") {
-    await login();
+    await login(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === "doctor") {
+    await doctor();
     return;
   }
   const { config, help, version } = parseCliArgs(process.argv.slice(2));
