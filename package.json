@@ -1,0 +1,29 @@
+{
+  "name": "agentrun-acp",
+  "version": "0.1.0",
+  "description": "ACP agent for AgentRun Cloud. Review PRs in T3 Code or any ACP client using AgentRun's partner credits (OpenAI models, Groundbox sandboxes).",
+  "type": "module",
+  "bin": {
+    "agentrun-acp": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc && node --test dist/acp-agent.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  },
+  "license": "MIT"
+}
