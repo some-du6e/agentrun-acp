@@ -12,7 +12,6 @@
   ],
   "scripts": {
     "build": "tsc",
-    "prepare": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "tsc && node --test dist/acp-agent.test.js"
   },
