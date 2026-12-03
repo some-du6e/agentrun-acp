@@ -4,7 +4,7 @@ Follow these steps in order. Each ends on a check; move on only when it passes.
 
 ## 1. Install the CLI
 
-Needs Node 20+ and git.
+Needs Node 20+.
 
 ```bash
 npm install -g https://github.com/some-du6e/agentrun-acp/archive/refs/heads/main.tar.gz
