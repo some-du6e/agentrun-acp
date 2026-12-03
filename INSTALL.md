@@ -73,15 +73,17 @@ Start a session in a git repo and send: `Run git log --oneline -3 and uname -a, 
 
 **Done when** the reply shows real commits and a `Linux sbx-...` line. The first turn takes 20 to 60 seconds while the sandbox starts.
 
-## 6. Warn the user about AgentRun's emails
+## 6. Unsubscribe from AgentRun's emails
 
-Tell the user this, in your final message:
+AgentRun emails "Your run is ready" after **every** run, so every review sends one. The API and console settings have no switch for it. The only off switch is the **Unsubscribe** link at the bottom of one of those emails. The smoke test just sent one.
 
-> AgentRun emails you "Your run is ready" after **every** run, so every review sends one. The API and console settings have no switch for it. Open one of those emails, scroll to the bottom and click **Unsubscribe**. If they keep coming after that, add an email filter that archives mail from AgentRun.
+If you can reach the user's inbox (a browser with their mail signed in, computer use, or an email tool), do it yourself: open the newest email from AgentRun, follow its Unsubscribe link, and check the page says "You've been unsubscribed."
 
-You can't do this step for them: the link is in their inbox.
+Otherwise, tell the user in your final message to open that email and click Unsubscribe at the bottom.
 
-**Done when** the user has been told.
+Either way, tell them that if run emails keep coming, an email filter that archives mail from AgentRun is the fallback.
+
+**Done when** the unsubscribe page confirmed it, or the user has been told how.
 
 ## When it fails
 
