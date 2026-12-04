@@ -108,21 +108,40 @@ function promptBlocksToText(blocks: ContentBlock[]): string {
 const execFileP = promisify(execFile);
 const MAX_SNAPSHOT_BYTES = 50 * 1024 * 1024;
 
-/** tar.gz of the repo (tracked + untracked, honoring .gitignore) plus .git, so bash/git work in the sandbox. */
-async function snapshotRepo(cwd: string): Promise<Buffer> {
-  let files: string[];
+/** Folders never worth uploading from a non-git directory. */
+const NON_GIT_EXCLUDES = ["node_modules", ".git", "target", "dist", "build", ".venv", "venv", "__pycache__", ".next", ".cache"];
+
+/** Whether cwd is the top of a git repo (a parent repo doesn't count: we'd snapshot the wrong tree). */
+async function isGitRoot(cwd: string): Promise<boolean> {
   try {
+    const { stdout } = await execFileP("git", ["rev-parse", "--show-toplevel"], { cwd });
+    const { realpathSync } = await import("node:fs");
+    return realpathSync(stdout.trim()) === realpathSync(cwd);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * tar.gz of the workspace. In a git repo: tracked + untracked files honoring .gitignore, plus .git.
+ * Elsewhere: the whole folder minus NON_GIT_EXCLUDES at any depth.
+ */
+async function snapshotRepo(cwd: string, isGit: boolean): Promise<Buffer> {
+  let files: string[];
+  let excludes: string[] = [];
+  if (isGit) {
     const { stdout } = await execFileP("git", ["ls-files", "-z", "-co", "--exclude-standard"], {
       cwd,
       maxBuffer: 64 * 1024 * 1024,
     });
     files = stdout.split("\0").filter(Boolean);
     files.push(".git");
-  } catch {
+  } else {
     files = ["."];
+    excludes = NON_GIT_EXCLUDES.map((d) => `--exclude=${d}`);
   }
   return await new Promise<Buffer>((resolveP, reject) => {
-    const tar = spawn("tar", ["-czf", "-", "--ignore-failed-read", "--null", "-T", "-"], { cwd });
+    const tar = spawn("tar", ["-czf", "-", "--ignore-failed-read", ...excludes, "--null", "-T", "-"], { cwd });
     const chunks: Buffer[] = [];
     let size = 0;
     tar.stdout.on("data", (c: Buffer) => {
@@ -144,11 +163,14 @@ async function snapshotRepo(cwd: string): Promise<Buffer> {
   });
 }
 
-function buildSandboxInstructions(cwd: string, readOnly: boolean): string {
+function buildSandboxInstructions(cwd: string, readOnly: boolean, isGit: boolean): string {
   return [
-    `You are a coding and code-review agent. The user's repository (${cwd} on their machine) was uploaded as a snapshot.`,
-    "FIRST, set it up with bash: `mkdir -p /workspace/repo && tar -xzf /workspace/inputs/workspace.tgz -C /workspace/repo && cd /workspace/repo && git status`.",
-    "Work inside /workspace/repo with bash: git diff/log/show, rg, run tests or linters, install deps (only github.com, npm and PyPI are reachable).",
+    "You are a coding and code-review agent. Answer what the user actually says; a greeting or a question about you needs no tools.",
+    `The user's ${isGit ? "git repository" : "folder (not a git repository, so there is no git history or diff)"} at ${cwd} on their machine was uploaded as /workspace/inputs/workspace.tgz.`,
+    "When the task needs those files, unpack them once with bash: `mkdir -p /workspace/repo && tar -xzf /workspace/inputs/workspace.tgz -C /workspace/repo && cd /workspace/repo`." +
+      (isGit ? " Then `git status` and `git diff` show the working state." : " node_modules, build output and .git folders were left out."),
+    "Work inside /workspace/repo with bash: rg, run tests or linters, install deps.",
+    "Network: only github.com, codeload.github.com, npm and PyPI are reachable. api.github.com is blocked and there is no `gh` and no GitHub login, so you can clone public repos but cannot push, open PRs or read CI. Say so plainly when a task needs that.",
     "This is a copy: changes here do NOT reach the user's machine.",
     readOnly
       ? "Do not modify files; review and explain. When you suggest a fix, show the exact patch."
@@ -533,6 +555,7 @@ export class AgentRunAcpBridge {
       const repoBase = session.mode === "fetch" ? `${this.tunnel!.mcpUrl}/s/${session.mcpToken}` : "";
 
       if (!session.runId) {
+        const isGit = session.mode === "sandbox" ? await isGitRoot(session.cwd) : true;
         if (!session.agentId) {
           session.agentId = await this.client.createAgent(
             {
@@ -540,7 +563,7 @@ export class AgentRunAcpBridge {
               description: `T3 Code ACP session for ${session.cwd}`,
               instructions:
                 session.mode === "sandbox"
-                  ? buildSandboxInstructions(session.cwd, session.readOnly)
+                  ? buildSandboxInstructions(session.cwd, session.readOnly, isGit)
                   : buildSystemInstructions(session.cwd, repoBase, session.readOnly),
               harness: session.harness,
               ...(session.model ? { model: session.model } : {}),
@@ -567,7 +590,7 @@ export class AgentRunAcpBridge {
           );
         }
         if (session.mode === "sandbox" && session.fileIds.length === 0) {
-          const snapshot = await snapshotRepo(session.cwd);
+          const snapshot = await snapshotRepo(session.cwd, isGit);
           if (this.config.debug) {
             console.error(`[agentrun-acp] uploading repo snapshot: ${(snapshot.length / 1024).toFixed(0)} KiB`);
           }
