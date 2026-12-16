@@ -1,5 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import {
   AgentApp,
@@ -115,32 +118,26 @@ const NON_GIT_EXCLUDES = ["node_modules", ".git", "target", "dist", "build", ".v
 async function isGitRoot(cwd: string): Promise<boolean> {
   try {
     const { stdout } = await execFileP("git", ["rev-parse", "--show-toplevel"], { cwd });
-    const { realpathSync } = await import("node:fs");
     return realpathSync(stdout.trim()) === realpathSync(cwd);
   } catch {
     return false;
   }
 }
 
-/**
- * tar.gz of the workspace. In a git repo: tracked + untracked files honoring .gitignore, plus .git.
- * Elsewhere: the whole folder minus NON_GIT_EXCLUDES at any depth.
- */
-async function snapshotRepo(cwd: string, isGit: boolean): Promise<Buffer> {
-  let files: string[];
-  let excludes: string[] = [];
-  if (isGit) {
-    const { stdout } = await execFileP("git", ["ls-files", "-z", "-co", "--exclude-standard"], {
-      cwd,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    files = stdout.split("\0").filter(Boolean);
-    files.push(".git");
-  } else {
-    files = ["."];
-    excludes = NON_GIT_EXCLUDES.map((d) => `--exclude=${d}`);
+interface SnapshotResult {
+  buffer: Buffer;
+  needsCheckout: boolean;
+  hasPatch: boolean;
+}
+
+class SnapshotTooLargeError extends Error {
+  constructor() {
+    super(`Repo snapshot is over ${MAX_SNAPSHOT_BYTES / 1024 / 1024} MB; use --mode fetch for this repo.`);
   }
-  return await new Promise<Buffer>((resolveP, reject) => {
+}
+
+function tarFiles(cwd: string, files: string[], excludes: string[] = []): Promise<Buffer> {
+  return new Promise<Buffer>((resolveP, reject) => {
     const tar = spawn("tar", ["-czf", "-", "--ignore-failed-read", ...excludes, "--null", "-T", "-"], { cwd });
     const chunks: Buffer[] = [];
     let size = 0;
@@ -148,7 +145,7 @@ async function snapshotRepo(cwd: string, isGit: boolean): Promise<Buffer> {
       size += c.length;
       if (size > MAX_SNAPSHOT_BYTES) {
         tar.kill("SIGKILL");
-        reject(new Error(`Repo snapshot is over ${MAX_SNAPSHOT_BYTES / 1024 / 1024} MB; use --mode fetch for this repo.`));
+        reject(new SnapshotTooLargeError());
         return;
       }
       chunks.push(c);
@@ -163,11 +160,145 @@ async function snapshotRepo(cwd: string, isGit: boolean): Promise<Buffer> {
   });
 }
 
-function buildSandboxInstructions(cwd: string, readOnly: boolean, isGit: boolean): string {
+/**
+ * Materialize a self-contained shallow `.git` (HEAD + base branches) plus any uncommitted
+ * tracked diff and untracked files, without duplicating tracked files in the tarball.
+ * Works for both git worktrees (where `.git` is a host-path file) and repos with huge `.git/objects`.
+ */
+async function snapshotShallowGit(cwd: string): Promise<SnapshotResult> {
+  const stage = mkdtempSync(join(tmpdir(), "agentrun-snap-"));
+  try {
+    await execFileP("git", ["init", "-q"], { cwd: stage });
+
+    let branch = "current";
+    try {
+      const { stdout } = await execFileP("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd });
+      const b = stdout.trim();
+      if (b && b !== "HEAD") branch = b;
+    } catch {}
+
+    const repoUrl = `file://${realpathSync(cwd)}`;
+    await execFileP("git", ["fetch", "-q", "--depth", "20", repoUrl, `HEAD:refs/heads/${branch}`], { cwd: stage });
+    await execFileP("git", ["symbolic-ref", "HEAD", `refs/heads/${branch}`], { cwd: stage });
+
+    for (const base of ["main", "master"]) {
+      if (base === branch) continue;
+      await execFileP("git", ["fetch", "-q", "--depth", "20", repoUrl, `refs/heads/${base}:refs/heads/${base}`], { cwd: stage }).catch(() => {});
+      await execFileP("git", ["fetch", "-q", "--depth", "20", repoUrl, `refs/remotes/origin/${base}:refs/remotes/origin/${base}`], { cwd: stage }).catch(() => {});
+    }
+
+    let hasPatch = false;
+    try {
+      const { stdout: diff } = await execFileP("git", ["diff", "HEAD"], {
+        cwd,
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      if (diff.length > 0) {
+        writeFileSync(join(stage, ".agentrun-worktree.patch"), diff, "utf8");
+        hasPatch = true;
+      }
+    } catch {}
+
+    let untracked: string[] = [];
+    try {
+      const { stdout } = await execFileP("git", ["ls-files", "-z", "--others", "--exclude-standard"], {
+        cwd,
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      untracked = stdout.split("\0").filter(Boolean);
+    } catch {}
+
+    const stageItems = [".git", ...(hasPatch ? [".agentrun-worktree.patch"] : [])];
+    const buffer = await new Promise<Buffer>((resolveP, reject) => {
+      const args = ["-czf", "-", "--ignore-failed-read", "-C", stage, ...stageItems];
+      if (untracked.length > 0) {
+        args.push("-C", cwd, "--null", "-T", "-");
+      }
+      const tar = spawn("tar", args);
+      const chunks: Buffer[] = [];
+      let size = 0;
+      tar.stdout.on("data", (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_SNAPSHOT_BYTES) {
+          tar.kill("SIGKILL");
+          reject(new SnapshotTooLargeError());
+          return;
+        }
+        chunks.push(c);
+      });
+      tar.on("error", reject);
+      tar.on("close", (code) => {
+        if (size > MAX_SNAPSHOT_BYTES) return;
+        if (code !== 0 && code !== 1) reject(new Error(`tar exited ${code}`));
+        else resolveP(Buffer.concat(chunks));
+      });
+      if (untracked.length > 0) {
+        tar.stdin.end(untracked.join("\0"));
+      } else {
+        tar.stdin.end();
+      }
+    });
+
+    return { buffer, needsCheckout: true, hasPatch };
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/**
+ * tar.gz of the workspace. In a git repo:
+ * - Worktrees (where `.git` is a file pointing to a host path) always use a self-contained shallow `.git`.
+ * - Normal repos try the fast full snapshot first, and automatically fall back to a shallow `.git`
+ *   snapshot if the full repo exceeds MAX_SNAPSHOT_BYTES.
+ * Elsewhere: the whole folder minus NON_GIT_EXCLUDES at any depth.
+ */
+async function snapshotRepo(cwd: string, isGit: boolean): Promise<SnapshotResult> {
+  if (!isGit) {
+    const buffer = await tarFiles(cwd, ["."], NON_GIT_EXCLUDES.map((d) => `--exclude=${d}`));
+    return { buffer, needsCheckout: false, hasPatch: false };
+  }
+
+  let isWorktree = false;
+  try {
+    isWorktree = statSync(join(cwd, ".git")).isFile();
+  } catch {}
+
+  if (isWorktree) {
+    return await snapshotShallowGit(cwd);
+  }
+
+  try {
+    const { stdout } = await execFileP("git", ["ls-files", "-z", "-co", "--exclude-standard"], {
+      cwd,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const files = stdout.split("\0").filter(Boolean);
+    files.push(".git");
+    const buffer = await tarFiles(cwd, files);
+    return { buffer, needsCheckout: false, hasPatch: false };
+  } catch (err) {
+    if (err instanceof SnapshotTooLargeError) {
+      return await snapshotShallowGit(cwd);
+    }
+    throw err;
+  }
+}
+
+function buildSandboxInstructions(
+  cwd: string,
+  readOnly: boolean,
+  isGit: boolean,
+  opts: { needsCheckout?: boolean; hasPatch?: boolean } = {},
+): string {
+  const unpackCmd = opts.needsCheckout
+    ? `mkdir -p /workspace/repo && tar -xzf /workspace/inputs/workspace.tgz -C /workspace/repo && cd /workspace/repo && git checkout -f${
+        opts.hasPatch ? " && git apply .agentrun-worktree.patch && rm -f .agentrun-worktree.patch" : ""
+      }`
+    : "mkdir -p /workspace/repo && tar -xzf /workspace/inputs/workspace.tgz -C /workspace/repo && cd /workspace/repo";
   return [
     "You are a coding and code-review agent. Answer what the user actually says; a greeting or a question about you needs no tools.",
     `The user's ${isGit ? "git repository" : "folder (not a git repository, so there is no git history or diff)"} at ${cwd} on their machine was uploaded as /workspace/inputs/workspace.tgz.`,
-    "When the task needs those files, unpack them once with bash: `mkdir -p /workspace/repo && tar -xzf /workspace/inputs/workspace.tgz -C /workspace/repo && cd /workspace/repo`." +
+    `When the task needs those files, unpack them once with bash: \`${unpackCmd}\`.` +
       (isGit ? " Then `git status` and `git diff` show the working state." : " node_modules, build output and .git folders were left out."),
     "Work inside /workspace/repo with bash: rg, run tests or linters, install deps.",
     "Network: only github.com, codeload.github.com, npm and PyPI are reachable. api.github.com is blocked and there is no `gh` and no GitHub login, so you can clone public repos but cannot push, open PRs or read CI. Say so plainly when a task needs that.",
@@ -556,6 +687,19 @@ export class AgentRunAcpBridge {
 
       if (!session.runId) {
         const isGit = session.mode === "sandbox" ? await isGitRoot(session.cwd) : true;
+        let snapOpts: { needsCheckout?: boolean; hasPatch?: boolean } = {};
+        if (session.mode === "sandbox" && session.fileIds.length === 0) {
+          const snapshot = await snapshotRepo(session.cwd, isGit);
+          snapOpts = { needsCheckout: snapshot.needsCheckout, hasPatch: snapshot.hasPatch };
+          if (this.config.debug) {
+            console.error(
+              `[agentrun-acp] uploading repo snapshot: ${(snapshot.buffer.length / 1024).toFixed(0)} KiB (needsCheckout=${snapshot.needsCheckout}, hasPatch=${snapshot.hasPatch})`,
+            );
+          }
+          session.fileIds.push(
+            await this.client.uploadFile("workspace.tgz", snapshot.buffer, "application/gzip", turnAbort.signal),
+          );
+        }
         if (!session.agentId) {
           session.agentId = await this.client.createAgent(
             {
@@ -563,7 +707,7 @@ export class AgentRunAcpBridge {
               description: `T3 Code ACP session for ${session.cwd}`,
               instructions:
                 session.mode === "sandbox"
-                  ? buildSandboxInstructions(session.cwd, session.readOnly, isGit)
+                  ? buildSandboxInstructions(session.cwd, session.readOnly, isGit, snapOpts)
                   : buildSystemInstructions(session.cwd, repoBase, session.readOnly),
               harness: session.harness,
               ...(session.model ? { model: session.model } : {}),
@@ -587,15 +731,6 @@ export class AgentRunAcpBridge {
               ...(this.config.maxCostUsd ? { max_cost_usd: this.config.maxCostUsd } : {}),
             },
             turnAbort.signal,
-          );
-        }
-        if (session.mode === "sandbox" && session.fileIds.length === 0) {
-          const snapshot = await snapshotRepo(session.cwd, isGit);
-          if (this.config.debug) {
-            console.error(`[agentrun-acp] uploading repo snapshot: ${(snapshot.length / 1024).toFixed(0)} KiB`);
-          }
-          session.fileIds.push(
-            await this.client.uploadFile("workspace.tgz", snapshot, "application/gzip", turnAbort.signal),
           );
         }
         const run = await this.client.startRun(
