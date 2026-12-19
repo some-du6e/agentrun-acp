@@ -118,7 +118,7 @@ function tarFiles(cwd, files, excludes = []) {
  * tracked diff and untracked files, without duplicating tracked files in the tarball.
  * Works for both git worktrees (where `.git` is a host-path file) and repos with huge `.git/objects`.
  */
-async function snapshotShallowGit(cwd) {
+export async function snapshotShallowGit(cwd) {
     const stage = mkdtempSync(join(tmpdir(), "agentrun-snap-"));
     try {
         await execFileP("git", ["init", "-q"], { cwd: stage });
@@ -130,8 +130,9 @@ async function snapshotShallowGit(cwd) {
                 branch = b;
         }
         catch { }
+        // Only the empty staging repo may fetch into its current (unborn) branch.
         const repoUrl = `file://${realpathSync(cwd)}`;
-        await execFileP("git", ["fetch", "-q", "--depth", "20", repoUrl, `HEAD:refs/heads/${branch}`], { cwd: stage });
+        await execFileP("git", ["fetch", "-q", "--update-head-ok", "--depth", "20", repoUrl, `HEAD:refs/heads/${branch}`], { cwd: stage });
         await execFileP("git", ["symbolic-ref", "HEAD", `refs/heads/${branch}`], { cwd: stage });
         for (const base of ["main", "master"]) {
             if (base === branch)
@@ -707,7 +708,12 @@ export class AgentRunAcpBridge {
             if (turnAbort.signal.aborted) {
                 return { stopReason: "cancelled" };
             }
-            throw err;
+            if (err instanceof RequestError)
+                throw err;
+            const detail = err instanceof AgentRunApiError
+                ? `API HTTP ${err.status} on ${err.path}`
+                : err instanceof Error ? err.message.slice(0, 500) : "Prompt failed";
+            throw new RequestError(-32000, `AgentRun: ${detail}`);
         }
         finally {
             requestSignal.removeEventListener("abort", onReqAbort);
