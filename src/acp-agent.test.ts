@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { client, PROTOCOL_VERSION, type SessionUpdate } from "@agentclientprotocol/sdk";
-import { AgentRunAcpBridge } from "./acp-agent.js";
+import { AgentRunAcpBridge, snapshotShallowGit } from "./acp-agent.js";
 import { parseCliArgs } from "./config.js";
 import { LocalWorkspaceMcpServer } from "./mcp-server.js";
 
@@ -471,4 +472,21 @@ describe("AgentRunAcpBridge end-to-end", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it("snapshots the same branch that git init selects by default", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agentrun-default-"));
+  const dest = mkdtempSync(join(tmpdir(), "agentrun-extract-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.org",
+      "commit", "--allow-empty", "-qm", "initial"], { cwd });
+    const snapshot = await snapshotShallowGit(cwd);
+    execFileSync("tar", ["-xzf", "-"], { cwd: dest, input: snapshot.buffer });
+    const head = (dir: string) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" });
+    assert.equal(head(dest), head(cwd));
+  } finally {
+    rmSync(dest, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
